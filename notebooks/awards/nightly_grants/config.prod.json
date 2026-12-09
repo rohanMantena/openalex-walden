@@ -83,6 +83,9 @@
   "grant_doi": {
     "bare_funders": [4320321181]
   },
+  "fwf_ids": {
+    "aliases_on": []
+  },
   "alternate_ids": true,
   "award_proposals": false,
   "extra_inputs": {
