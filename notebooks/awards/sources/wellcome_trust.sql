@@ -28,7 +28,7 @@ wellcome_names_rule AS (
 wellcome_lead_surnames AS (
     SELECT map_from_entries(collect_list(struct(k, s))) AS m
     FROM (
-        SELECT lower(trim(regexp_replace(regexp_replace(w.lead_applicant_name, r.nickname, ''), r.titles, ''))) AS k,
+        SELECT lower(trim(regexp_replace(trim(regexp_replace(trim(w.lead_applicant_name), r.nickname, '')), r.titles, ''))) AS k,
             min(trim(w.applicant_surname)) AS s
         FROM wellcome_trust_input w CROSS JOIN wellcome_names_rule r
         WHERE nullif(trim(w.applicant_surname), '') IS NOT NULL AND w.lead_applicant_name <> 'No data available'
@@ -63,8 +63,8 @@ parsed_names AS (
         -- Other Applicant(s): "Dr A B, Prof C D" (up to 39, in no fixed order), titles removed, each once, the lead not repeated,
         -- Wellcome's placeholders ("Anonymised") left out
         transform(
-            array_distinct(filter(transform(split(coalesce(w.other_applicants, ''), ','), x -> trim(regexp_replace(regexp_replace(trim(x), r.nickname, ''), r.titles, ''))),
-                x -> x <> '' AND lower(x) NOT IN ('anonymised', 'no data available') AND lower(x) <> lower(coalesce(trim(regexp_replace(regexp_replace(w.lead_applicant_name, r.nickname, ''), r.titles, '')), '')))),
+            array_distinct(filter(transform(split(coalesce(w.other_applicants, ''), ','), x -> trim(regexp_replace(trim(regexp_replace(trim(x), r.nickname, '')), r.titles, ''))),
+                x -> x <> '' AND lower(x) NOT IN ('anonymised', 'no data available') AND lower(x) <> lower(coalesce(trim(regexp_replace(trim(regexp_replace(trim(w.lead_applicant_name), r.nickname, '')), r.titles, '')), '')))),
             x -> named_struct('name', x, 'surname', try_element_at(ls.m, lower(x)))
         ) as co_applicants,
         r.titles as titles,
@@ -137,12 +137,15 @@ awards_transformed AS (
         YEAR(TRY_TO_DATE(w.end_date, 'yyyy-MM-dd')) as end_year,
 
         -- Lead investigator
-        -- the lead: Wellcome's surname, the given name without its title ("Dr Kyle" -> "Kyle"). "No data available" is no lead.
+        -- the lead: Wellcome's surname, the given name without its title ("Dr Kyle" -> "Kyle"). "No data available" names no
+        -- one: the lead keeps the grant's institution, without a name.
         CASE
-            WHEN w.lead_applicant_name IS NOT NULL AND w.lead_applicant_name <> 'No data available' THEN
+            WHEN w.lead_applicant_name IS NOT NULL THEN
                 struct(
-                    nullif(trim(regexp_replace(regexp_replace(concat(w.parsed_given_name, ' '), w.nickname, ''), w.titles, '')), '') as given_name,
-                    w.parsed_family_name as family_name,
+                    CASE WHEN w.lead_applicant_name <> 'No data available' THEN nullif(trim(regexp_replace(regexp_replace(
+                        concat(trim(regexp_replace(trim(w.parsed_given_name), w.nickname, '')), ' '), w.titles, ''), '\\s+-\\s*$', '')), '')
+                        END as given_name,
+                    CASE WHEN w.lead_applicant_name <> 'No data available' THEN w.parsed_family_name END as family_name,
                     CAST(NULL AS STRING) as orcid,
                     CAST(NULL AS DATE) as role_start,
                     struct(
@@ -164,11 +167,12 @@ awards_transformed AS (
         >) as co_lead_investigator,
 
         -- Other Applicant(s), sorted (Wellcome reorders the list between editions: the award must not change with it). Family
-        -- name: the surname Wellcome gives the same name as a lead, else what follows " - ", else the names rule. No institution
+        -- name: the surname Wellcome gives the same name as a lead (it knows " - " can sit inside a surname: "Knowles - Dixon"),
+        -- else what follows " - ", else the names rule. A given name never ends in Wellcome's " - " ("baoyue - zhang"). No institution
         -- per co-applicant in Wellcome's file (the lead's org is the grant's). NULL when there are none, as before.
         CASE WHEN size(w.co_applicants) > 0 THEN sort_array(transform(w.co_applicants, p -> struct(
             CASE WHEN p.surname IS NOT NULL AND lower(right(p.name, length(p.surname) + 1)) = lower(concat(' ', p.surname))
-                     THEN trim(left(p.name, length(p.name) - length(p.surname)))
+                     THEN nullif(trim(regexp_replace(left(p.name, length(p.name) - length(p.surname)), '\\s+-\\s*$', '')), '')
                  WHEN p.name LIKE '% - %' THEN nullif(trim(substring_index(p.name, ' - ', 1)), '')
                  ELSE nullif(regexp_extract(p.name, w.given_family, 1), '') END as given_name,
             CASE WHEN p.surname IS NOT NULL AND lower(right(p.name, length(p.surname) + 1)) = lower(concat(' ', p.surname))

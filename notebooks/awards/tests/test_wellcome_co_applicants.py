@@ -6,7 +6,8 @@ the column into investigators[] with one names rule, which also takes the title 
 
 The rule's regexes are pinned here and mirrored in Python (re.ASCII: Spark's Java regex reads \\s and \\S as ASCII), with the
 real strings from the September 2026 file as cases. Family name, in order: the surname Wellcome gives the same name as a lead
-(Wellcome's own split, 41% of co-applicants), else what follows " - ", else the last word with its particles.
+the surname Wellcome gives the same name as a lead (Wellcome's own split, 41% of co-applicants), else what follows " - ",
+else the last word with its particles.
 """
 import re
 from pathlib import Path
@@ -28,8 +29,8 @@ TITLES, NICKNAME, GIVEN_FAMILY = rule('titles'), rule('nickname'), rule('given_f
 
 
 def clean(piece):
-    """One comma piece: trim, nickname out, titles out, trim (Spark's trim: spaces only)."""
-    s = re.sub(NICKNAME, '', piece.strip(' '), flags=re.ASCII)
+    """One comma piece: trim, nickname out, trim, titles out, trim (Spark's trim: spaces only)."""
+    s = re.sub(NICKNAME, '', piece.strip(' '), flags=re.ASCII).strip(' ')
     return re.sub(TITLES, '', s, flags=re.ASCII).strip(' ')
 
 
@@ -37,7 +38,7 @@ def split(name, lead_surnames=None):
     """(given, family) for a cleaned name, as the investigators CASE gives it."""
     s = (lead_surnames or {}).get(name.lower())
     if s is not None and name.lower().endswith(' ' + s.lower()):
-        return name[:len(name) - len(s)].strip(' '), name[len(name) - len(s):]
+        return re.sub(r'\s+-\s*$', '', name[:len(name) - len(s)], flags=re.ASCII).strip(' ') or None, name[len(name) - len(s):]
     if ' - ' in name:
         return name.split(' - ', 1)[0].strip(' ') or None, name.rsplit(' - ', 1)[1].strip(' ')
     m = re.match(GIVEN_FAMILY, name, flags=re.ASCII)
@@ -81,6 +82,7 @@ def test_real_names_split():
         'Dr Sinead Delany-Moretlwe': ('Sinead', 'Delany-Moretlwe'),
         'Dr. Hans Mueller': ('Hans', 'Mueller'),
         'Dr Smith': (None, 'Smith'),                                          # one word after the title
+        '(Arjen) Prof Adrianus M Dondorp': ('Adrianus M', 'Dondorp'),         # a nickname first: trimmed before the titles
     }
     for raw, want in cases.items():
         assert split(clean(raw)) == want, raw
@@ -91,6 +93,9 @@ def test_wellcomes_own_surname_wins():
     leads = {'jimena leiva roesch': 'Leiva Roesch'}
     assert split(clean('Ms Jimena Leiva Roesch'), leads) == ('Jimena', 'Leiva Roesch')
     assert split(clean('Ms Jimena Leiva Roesch')) == ('Jimena Leiva', 'Roesch')
+    # " - " can sit inside a surname Wellcome gives ("Knowles - Dixon"); a given name never keeps a trailing " -"
+    assert split(clean('Miss Shelley R L Knowles - Dixon'), {'shelley r l knowles - dixon': 'Knowles - Dixon'}) == ('Shelley R L', 'Knowles - Dixon')
+    assert split(clean('Miss baoyue - zhang'), {'baoyue - zhang': 'zhang'}) == ('baoyue', 'zhang')
 
 
 def test_list_is_sorted_once_each_without_the_lead():
@@ -104,14 +109,17 @@ def test_list_is_sorted_once_each_without_the_lead():
 
 def test_mapping_shape():
     """Investigators come from other_applicants, sorted, with no institution each (the grant's org is the lead's, as NSF's
-    co-PIs); the lead loses its title; "No data available" is no lead; Wellcome has no co-lead role."""
+    co-PIs); the lead loses its title; Wellcome has no co-lead role."""
     flat = ' '.join(SQL.split())
     assert "split(coalesce(w.other_applicants, ''), ',')" in flat
     assert 'sort_array(transform(w.co_applicants, p -> struct(' in flat
     assert 'CAST(NULL AS STRUCT<name:STRING, country:STRING, ids:ARRAY<STRUCT<id:STRING, type:STRING, asserted_by:STRING>>>) as affiliation' in flat
     assert ") END as investigators," in flat
-    assert "w.lead_applicant_name <> 'No data available'" in flat
-    assert "regexp_replace(regexp_replace(concat(w.parsed_given_name, ' '), w.nickname, ''), w.titles, '')" in flat
+    # "No data available" names no one: the lead keeps the grant's institution without a name
+    assert "WHEN w.lead_applicant_name IS NOT NULL THEN struct(" in flat
+    assert "CASE WHEN w.lead_applicant_name <> 'No data available' THEN w.parsed_family_name END as family_name" in flat
+    assert "w.recipient_org_name as name" in flat
+    assert "concat(trim(regexp_replace(trim(w.parsed_given_name), w.nickname, '')), ' '), w.titles, '')" in flat
     assert ') as co_lead_investigator' in flat and 'not available in this format' not in flat
     assert "HAVING count(DISTINCT trim(w.applicant_surname)) = 1" in flat
     assert ';' not in SQL
