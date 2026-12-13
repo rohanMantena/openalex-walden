@@ -57,7 +57,7 @@ def test_a_refresh_that_always_times_out_stops_the_run():
     s = search(ConnectionTimeout())
     with pytest.raises(ConnectionTimeout):
         s.refresh("awards")
-    assert len(s.client.requests) == 4
+    assert len(s.client.requests) == sync_awards.REFRESH_TRIES == 3
 
 
 def test_a_refresh_with_a_failed_shard_still_stops_the_run():
@@ -65,6 +65,8 @@ def test_a_refresh_with_a_failed_shard_still_stops_the_run():
         search(ConnectionTimeout(), {"_shards": {"failed": 1}}).refresh("awards")
 
 
-def test_three_attempts_that_fail_at_the_refresh_fit_the_job_limit():
-    # an attempt reaches its first refresh after about 90 minutes (12 Dec 2026); jobs/nightly_grants.yaml stops the job at 21,600 s
-    assert 3 * (90 * 60 + 4 * sync_awards.REFRESH_TIMEOUT_S) < 21_600
+def test_two_failed_attempts_and_a_slow_good_one_fit_the_job_limit():
+    # an attempt reaches its first refresh after about 90 minutes and needs about 40 more (3 to 12 Dec 2026);
+    # jobs/nightly_grants.yaml stops the job, all attempts together, at 21,600 s
+    wait = sync_awards.REFRESH_TRIES * sync_awards.REFRESH_TIMEOUT_S
+    assert 2 * (90 * 60 + wait) + (90 * 60 + wait + 40 * 60) < 21_600

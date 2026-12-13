@@ -18,9 +18,9 @@ from nih_fold import ALTERNATE_IDS
 from award_proposals import FIELD as PROPOSALS
 
 PARTITIONS = 96
-# Each try of a refresh; the client makes up to 4, so 20 minutes at most. Three attempts that all fail there still end inside the
-# job's 6 hours (on 12 Dec 2026 the refresh after the upserts took over 180 s, and the first timeout ended two attempts).
-REFRESH_TIMEOUT_S = 300
+# A refresh waits 15 minutes at most (on 12 Dec 2026 the one after the upserts took over 180 s, and that ended two attempts). Longer
+# would not fit: two attempts that give up here and a third that waits as long and finishes must end inside the job's 6 hours.
+REFRESH_TIMEOUT_S, REFRESH_TRIES = 300, 3
 
 
 def check_refresh(result):
@@ -182,7 +182,7 @@ class Search:
     def refresh(self, kind):
         """A refresh changes no document, so a timed-out one is asked again. Its seconds go to the run log (versions)."""
         started = time.monotonic()
-        client = self.client.options(request_timeout=REFRESH_TIMEOUT_S, retry_on_timeout=True)
+        client = self.client.options(request_timeout=REFRESH_TIMEOUT_S, max_retries=REFRESH_TRIES - 1, retry_on_timeout=True)
         check_refresh(client.indices.refresh(index=self.awards if kind == "awards" else self.redirects))
         self.c.versions.setdefault("search_refresh_seconds", {}).setdefault(kind, []).append(round(time.monotonic() - started))
 
